@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # OCI Telemetry Agent Installer
-# Lightweight beacon for Linux VMs (Ubuntu, Debian, Oracle Linux, CentOS)
+# Lightweight beacon for Linux VMs (Ubuntu, Debian, Oracle Linux, CentOS, NixOS)
 # ==============================================================================
 
 set -e
@@ -53,10 +53,17 @@ echo "    Node ID:   $NODE_ID"
 echo "    Node Name: $NODE_NAME"
 echo "    Hub URL:   $HUB_URL"
 
-# Write the agent executable
+# Pick a writable install path (fallback to /var/lib when /usr/local is absent or read-only, e.g. NixOS)
 AGENT_BIN="/usr/local/bin/oci-telemetry-agent"
+if ! mkdir -p "$(dirname "$AGENT_BIN")" 2>/dev/null || [ ! -w "$(dirname "$AGENT_BIN")" ]; then
+  AGENT_BIN="/var/lib/oci-telemetry-agent/oci-telemetry-agent"
+  mkdir -p "$(dirname "$AGENT_BIN")"
+fi
+echo "    Install Bin: $AGENT_BIN"
+
 cat << 'EOF' > "$AGENT_BIN"
 #!/usr/bin/env bash
+export PATH="${PATH:-/usr/bin:/bin}:/run/wrappers/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin"
 CONFIG_FILE="/etc/oci-telemetry-agent.conf"
 if [ -f "$CONFIG_FILE" ]; then
   source "$CONFIG_FILE"
@@ -542,7 +549,26 @@ EOF
 chmod 600 "$CONF_FILE"
 
 # Create systemd service for persistent startup
-SERVICE_FILE="/etc/systemd/system/oci-agent.service"
+DEFAULT_EXTRA_PATHS="/run/wrappers/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+SERVICE_PATH="${PATH:-/usr/bin:/bin}"
+for p in ${DEFAULT_EXTRA_PATHS//:/ }; do
+  case ":$SERVICE_PATH:" in
+    *":$p:"*) ;;
+    *) SERVICE_PATH="${SERVICE_PATH}:${p}" ;;
+  esac
+done
+SERVICE_PATH="$(printf '%s' "$SERVICE_PATH" | tr -d '\r\n"')"
+export PATH="$SERVICE_PATH"
+
+BASH_BIN="$(command -v bash 2>/dev/null || echo '/bin/bash')"
+
+SERVICE_DIR="/etc/systemd/system"
+if ! mkdir -p "$SERVICE_DIR" 2>/dev/null || [ ! -w "$SERVICE_DIR" ]; then
+  SERVICE_DIR="/run/systemd/system"
+  mkdir -p "$SERVICE_DIR"
+fi
+SERVICE_FILE="${SERVICE_DIR}/oci-agent.service"
+
 cat << EOF > "$SERVICE_FILE"
 [Unit]
 Description=OCI Telemetry Reporting Agent
@@ -550,7 +576,8 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=$AGENT_BIN
+Environment="PATH=$SERVICE_PATH"
+ExecStart=$BASH_BIN $AGENT_BIN
 Restart=always
 RestartSec=5s
 StandardOutput=null
@@ -562,7 +589,11 @@ EOF
 
 # Reload and restart service (cleanly restarts existing process if already running)
 systemctl daemon-reload
-systemctl enable oci-agent.service
+if [ "$SERVICE_DIR" = "/etc/systemd/system" ]; then
+  if ! systemctl enable oci-agent.service 2>/dev/null; then
+    echo "    Note: 'systemctl enable' could not write symlink (e.g. read-only NixOS .wants); starting service now."
+  fi
+fi
 systemctl restart oci-agent.service
 
 echo ""
