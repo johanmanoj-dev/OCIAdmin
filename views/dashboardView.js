@@ -787,6 +787,111 @@ function renderDashboardPage() {
             color: #52525b;
         }
 
+        .docker-header-actions {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .container-stats-block {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding: 8px 10px;
+            background-color: #060606;
+            border: 1px solid #121212;
+            border-radius: 8px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .c-stat-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 11px;
+        }
+
+        .c-stat-label {
+            color: #71717a;
+            font-size: 10px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            width: 28px;
+            flex-shrink: 0;
+        }
+
+        .c-stat-bar-bg {
+            flex: 1;
+            height: 4px;
+            background-color: #141414;
+            border-radius: 999px;
+            overflow: hidden;
+        }
+
+        .c-stat-bar-fill {
+            height: 100%;
+            border-radius: 999px;
+            transition: width 300ms ease;
+        }
+
+        .c-stat-bar-fill.cpu-fill {
+            background-color: #38bdf8;
+        }
+
+        .c-stat-bar-fill.mem-fill {
+            background-color: #22c55e;
+        }
+
+        .c-stat-val {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 10px;
+            font-weight: 600;
+            color: #e4e4e7;
+            white-space: nowrap;
+            text-align: right;
+            min-width: 72px;
+        }
+
+        .c-stat-val.cpu {
+            color: #38bdf8;
+            min-width: 42px;
+        }
+
+        .c-stat-val.mem {
+            color: #22c55e;
+        }
+
+        .c-stat-net-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 10px;
+            padding-top: 4px;
+            border-top: 1px solid #101010;
+        }
+
+        .c-stat-rx {
+            color: #38bdf8;
+            font-weight: 600;
+        }
+
+        .c-stat-tx {
+            color: #c084fc;
+            font-weight: 600;
+        }
+
+        .c-stat-muted {
+            font-size: 10px;
+            color: #52525b;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            text-align: center;
+            padding: 2px 0;
+        }
+
         .docker-empty-state {
             grid-column: 1 / -1;
             background-color: #020202;
@@ -1512,7 +1617,16 @@ function renderDashboardPage() {
                         <span class="process-card-sub" id="dockerNodeSubtitle">Node Inspector</span>
                     </div>
                 </div>
-                <div>
+                <div class="docker-header-actions">
+                    <div class="proc-sort-controls">
+                        <span class="sort-label">Sort:</span>
+                        <div class="proc-sort-pills" id="dockerSortPills">
+                            <button type="button" class="proc-sort-btn active" data-csort="name">Name</button>
+                            <button type="button" class="proc-sort-btn" data-csort="cpu">CPU</button>
+                            <button type="button" class="proc-sort-btn" data-csort="ram">RAM</button>
+                            <button type="button" class="proc-sort-btn" data-csort="net">Net</button>
+                        </div>
+                    </div>
                     <span id="dockerSummaryPill" class="devstack-summary-pill">Scanning...</span>
                 </div>
             </div>
@@ -1634,6 +1748,15 @@ function renderDashboardPage() {
             if (n < 1024) return n.toFixed(0) + ' B/s';
             if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB/s';
             return (n / (1024 * 1024)).toFixed(1) + ' MB/s';
+        }
+
+        function formatBytes(bytes) {
+            const n = parseFloat(bytes) || 0;
+            if (n <= 0) return '0 B';
+            if (n < 1024) return n.toFixed(0) + ' B';
+            if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+            if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+            return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
         }
 
         function renderTimeSeries(values, lineElId, areaElId, dotElId, maxScale = 100) {
@@ -1801,6 +1924,31 @@ function renderDashboardPage() {
         let currentContainers = { status: 'unavailable', error: '', items: [] };
         let currentDevStack = [];
         let activeContainerId = null;
+        let currentContainerSort = 'name';
+
+        function sortContainerItems(items) {
+            const copy = [...items];
+            copy.sort((a, b) => {
+                const aRun = a.state === 'running' ? 0 : 1;
+                const bRun = b.state === 'running' ? 0 : 1;
+                if (aRun !== bRun) return aRun - bRun;
+
+                if (currentContainerSort === 'cpu') {
+                    const diff = (b.stats?.cpuPercent ?? -1) - (a.stats?.cpuPercent ?? -1);
+                    if (diff !== 0) return diff;
+                } else if (currentContainerSort === 'ram') {
+                    const diff = (b.stats?.memUsedBytes ?? -1) - (a.stats?.memUsedBytes ?? -1);
+                    if (diff !== 0) return diff;
+                } else if (currentContainerSort === 'net') {
+                    const aRate = a.stats ? ((a.stats.netRxSec || 0) + (a.stats.netTxSec || 0)) : -1;
+                    const bRate = b.stats ? ((b.stats.netRxSec || 0) + (b.stats.netTxSec || 0)) : -1;
+                    const diff = bRate - aRate;
+                    if (diff !== 0) return diff;
+                }
+                return String(a.name || '').localeCompare(String(b.name || ''));
+            });
+            return copy;
+        }
 
         function escapeHtml(val) {
             return String(val == null ? '' : val)
@@ -1940,21 +2088,60 @@ function renderDashboardPage() {
             const runningCount = items.filter(c => c.state === 'running').length;
             const healthyCount = items.filter(c => c.health === 'healthy').length;
             const unhealthyCount = items.filter(c => c.health === 'unhealthy').length;
+            const statsItems = items.filter(c => c.state === 'running' && c.stats && typeof c.stats === 'object');
+            const totalCpu = statsItems.reduce((sum, c) => sum + (Number(c.stats.cpuPercent) || 0), 0);
+            const totalMemBytes = statsItems.reduce((sum, c) => sum + (Number(c.stats.memUsedBytes) || 0), 0);
 
             if (summaryPill) {
                 let summaryText = runningCount + ' / ' + items.length + ' Running';
                 if (unhealthyCount > 0) summaryText += ' • ' + unhealthyCount + ' Unhealthy';
                 else if (healthyCount > 0) summaryText += ' • ' + healthyCount + ' Healthy';
+                if (statsItems.length > 0) {
+                    summaryText += ' • ' + totalCpu.toFixed(1) + '% CPU • ' + formatBytes(totalMemBytes);
+                }
                 summaryPill.innerText = summaryText;
             }
 
-            grid.innerHTML = items.map(c => {
+            const sortedItems = sortContainerItems(items);
+
+            grid.innerHTML = sortedItems.map(c => {
                 const stateMeta = getStateBadgeMeta(c.state);
                 const healthMeta = getHealthBadgeMeta(c.health, c.state);
                 const rebuildRel = c.rebuiltAt ? formatRelativeTime(c.rebuiltAt) : '';
                 const rebuildText = rebuildRel ? ('Rebuilt ' + rebuildRel) : (c.statusText || 'Unknown build time');
                 const commitText = c.commit ? escapeHtml(c.commit) : 'No Commit';
                 const commitCls = c.commit ? 'container-commit-chip' : 'container-commit-chip muted';
+
+                let statsHtml = '';
+                if (c.state === 'running' && c.stats && typeof c.stats === 'object') {
+                    const cpuPct = Number(c.stats.cpuPercent) || 0;
+                    const cpuBar = Math.min(100, Math.max(0, cpuPct)).toFixed(1);
+                    const memPct = Number(c.stats.memPercent) || 0;
+                    const memBar = Math.min(100, Math.max(0, memPct)).toFixed(1);
+                    const memUsedStr = formatBytes(c.stats.memUsedBytes);
+                    const rxRateStr = formatSpeed(c.stats.netRxSec);
+                    const txRateStr = formatSpeed(c.stats.netTxSec);
+
+                    statsHtml =
+                        '<div class="container-stats-block">' +
+                            '<div class="c-stat-row">' +
+                                '<span class="c-stat-label">CPU</span>' +
+                                '<div class="c-stat-bar-bg"><div class="c-stat-bar-fill cpu-fill" style="width: ' + cpuBar + '%;"></div></div>' +
+                                '<span class="c-stat-val cpu">' + cpuPct.toFixed(1) + '%</span>' +
+                            '</div>' +
+                            '<div class="c-stat-row">' +
+                                '<span class="c-stat-label">RAM</span>' +
+                                '<div class="c-stat-bar-bg"><div class="c-stat-bar-fill mem-fill" style="width: ' + memBar + '%;"></div></div>' +
+                                '<span class="c-stat-val mem">' + escapeHtml(memUsedStr) + ' (' + memPct.toFixed(0) + '%)</span>' +
+                            '</div>' +
+                            '<div class="c-stat-net-row">' +
+                                '<span class="c-stat-label" style="width:auto;">NET</span>' +
+                                '<span><span class="c-stat-rx">↓ ' + escapeHtml(rxRateStr) + '</span> <span style="color:#3f3f46;">•</span> <span class="c-stat-tx">↑ ' + escapeHtml(txRateStr) + '</span></span>' +
+                            '</div>' +
+                        '</div>';
+                } else if (c.state === 'running') {
+                    statsHtml = '<div class="container-stats-block"><div class="c-stat-muted">Resource stats unavailable</div></div>';
+                }
 
                 return '<button type="button" class="container-item" data-container-id="' + escapeHtml(c.id) + '">' +
                     '<div class="container-item-top">' +
@@ -1970,6 +2157,7 @@ function renderDashboardPage() {
                         '<span class="devstack-badge ' + stateMeta.cls + '"><span class="badge-dot ' + stateMeta.dot + '"></span><span>' + escapeHtml(stateMeta.label) + '</span></span>' +
                         '<span class="devstack-badge ' + healthMeta.cls + '"><span class="badge-dot ' + healthMeta.dot + '"></span><span>' + escapeHtml(healthMeta.label) + '</span></span>' +
                     '</div>' +
+                    statsHtml +
                     '<div class="container-meta-footer">' +
                         '<span class="container-rebuild-meta" title="' + escapeHtml(formatTimestamp(c.rebuiltAt)) + '">' + escapeHtml(rebuildText) + '</span>' +
                         '<span class="' + commitCls + '">' + commitText + '</span>' +
@@ -2024,7 +2212,38 @@ function renderDashboardPage() {
                 ? 'Failing streak: ' + c.healthFailingStreak + ' • Restarts: ' + (c.restartCount || 0)
                 : 'Restarts: ' + (c.restartCount || 0);
 
+            const s = (c.stats && typeof c.stats === 'object') ? c.stats : null;
+            const modalResourcesHtml = s
+                ? '<div class="detail-grid">' +
+                    '<div class="detail-box">' +
+                        '<div class="detail-label">CPU Usage</div>' +
+                        '<div class="detail-value" style="color: #38bdf8;">' + (Number(s.cpuPercent) || 0).toFixed(1) + '%</div>' +
+                        '<div class="c-stat-bar-bg" style="margin-top: 8px;"><div class="c-stat-bar-fill cpu-fill" style="width: ' + Math.min(100, Math.max(0, Number(s.cpuPercent) || 0)).toFixed(1) + '%;"></div></div>' +
+                    '</div>' +
+                    '<div class="detail-box">' +
+                        '<div class="detail-label">Memory Usage</div>' +
+                        '<div class="detail-value" style="color: #22c55e;">' + escapeHtml(formatBytes(s.memUsedBytes)) + ' <span style="font-size:11px; color:#a1a1aa;">/ ' + escapeHtml(s.memLimitBytes > 0 ? formatBytes(s.memLimitBytes) : 'Unlimited') + ' (' + (Number(s.memPercent) || 0).toFixed(1) + '%)</span></div>' +
+                        '<div class="c-stat-bar-bg" style="margin-top: 8px;"><div class="c-stat-bar-fill mem-fill" style="width: ' + Math.min(100, Math.max(0, Number(s.memPercent) || 0)).toFixed(1) + '%;"></div></div>' +
+                    '</div>' +
+                    '<div class="detail-box">' +
+                        '<div class="detail-label">Network I/O</div>' +
+                        '<div class="detail-value" style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px;">' +
+                            '<span style="color:#38bdf8;">↓ ' + escapeHtml(formatSpeed(s.netRxSec)) + '</span> • <span style="color:#c084fc;">↑ ' + escapeHtml(formatSpeed(s.netTxSec)) + '</span>' +
+                        '</div>' +
+                        '<div class="detail-sub">Total: ↓ ' + escapeHtml(formatBytes(s.netRxBytes)) + ' / ↑ ' + escapeHtml(formatBytes(s.netTxBytes)) + '</div>' +
+                    '</div>' +
+                    '<div class="detail-box">' +
+                        '<div class="detail-label">Block I/O &amp; PIDs</div>' +
+                        '<div class="detail-value" style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px;">R ' + escapeHtml(formatBytes(s.blockReadBytes)) + ' / W ' + escapeHtml(formatBytes(s.blockWriteBytes)) + '</div>' +
+                        '<div class="detail-sub">Active PIDs: ' + escapeHtml(s.pids != null ? s.pids : '—') + '</div>' +
+                    '</div>' +
+                '</div>'
+                : (c.state === 'running'
+                    ? '<div class="detail-box detail-box-full"><div class="detail-label">Resource Usage</div><div class="detail-sub">Live resource stats are not available for this container yet. On remote nodes, re-run the latest install-agent.sh.</div></div>'
+                    : '');
+
             bodyEl.innerHTML =
+                modalResourcesHtml +
                 '<div class="detail-grid">' +
                     '<div class="detail-box">' +
                         '<div class="detail-label">Health Check</div>' +
@@ -2083,6 +2302,18 @@ function renderDashboardPage() {
             if (activeContainerId && overlay && overlay.classList.contains('open')) {
                 renderContainerModalContent(activeContainerId);
             }
+        }
+
+        const dockerSortPillsEl = document.getElementById('dockerSortPills');
+        if (dockerSortPillsEl) {
+            dockerSortPillsEl.addEventListener('click', (e) => {
+                const btn = e.target.closest('button[data-csort]');
+                if (!btn) return;
+                currentContainerSort = btn.dataset.csort || 'name';
+                dockerSortPillsEl.querySelectorAll('button[data-csort]').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                renderDockerContainers(currentContainers, currentDevStack);
+            });
         }
 
         const btnSortCpu = document.getElementById('btnSortCpu');

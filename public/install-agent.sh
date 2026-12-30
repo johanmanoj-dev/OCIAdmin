@@ -79,6 +79,153 @@ DEV_STACK_TICKS=0
 CACHED_DEV_STACK="[]"
 CONTAINERS_TICKS=0
 CACHED_CONTAINERS=""
+CONTAINER_STATS_TICKS=0
+CACHED_CONTAINER_STATS="{}"
+
+probe_docker_stats() {
+  local sock="/var/run/docker.sock"
+  if [ -n "${DOCKER_HOST:-}" ] && [[ "$DOCKER_HOST" == unix://* ]]; then
+    sock="${DOCKER_HOST#unix://}"
+  fi
+  if [ ! -S "$sock" ] || [ ! -r "$sock" ] || [ ! -w "$sock" ]; then
+    printf '{}'
+    return
+  fi
+  if [ -z "$CACHED_CONTAINERS" ]; then
+    printf '{}'
+    return
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf '{}'
+    return
+  fi
+
+  DOCKER_SOCK="$sock" CACHED_CONTAINERS_JSON="$CACHED_CONTAINERS" python3 - << 'PYEOF' 2>/dev/null || printf '{}'
+import json, os, socket, time
+
+sock_path = os.environ.get("DOCKER_SOCK", "/var/run/docker.sock")
+try:
+    meta = json.loads(os.environ.get("CACHED_CONTAINERS_JSON", "{}"))
+    items = meta.get("items") or []
+except Exception:
+    print("{}")
+    raise SystemExit(0)
+
+running_ids = [c.get("id") for c in items if c.get("state") == "running" and c.get("id")]
+if not running_ids:
+    print("{}")
+    raise SystemExit(0)
+
+def fetch_raw_stats(cid):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(1.5)
+    try:
+        s.connect(sock_path)
+        req = f"GET /containers/{cid}/stats?stream=false&one-shot=true HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        s.sendall(req.encode("ascii"))
+        chunks = []
+        total = 0
+        while True:
+            data = s.recv(16384)
+            if not data:
+                break
+            total += len(data)
+            if total > 524288:
+                return None
+            chunks.append(data)
+        raw = b"".join(chunks)
+        sep = raw.find(b"\r\n\r\n")
+        if sep == -1:
+            return None
+        header = raw[:sep].decode("latin1", errors="ignore")
+        first_line = header.split("\r\n", 1)[0]
+        if " 200 " not in first_line:
+            return None
+        body = raw[sep + 4:]
+        if "transfer-encoding: chunked" in header.lower():
+            decoded = bytearray()
+            idx = 0
+            blen = len(body)
+            while idx < blen:
+                end = body.find(b"\r\n", idx)
+                if end == -1:
+                    break
+                size_str = body[idx:end].split(b";", 1)[0].strip()
+                try:
+                    chunk_len = int(size_str, 16)
+                except ValueError:
+                    break
+                if chunk_len == 0:
+                    break
+                idx = end + 2
+                decoded.extend(body[idx:idx + chunk_len])
+                idx += chunk_len + 2
+            body = bytes(decoded)
+        return json.loads(body.decode("utf-8", errors="ignore"))
+    except Exception:
+        return None
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+out = {}
+now_ms = int(time.time() * 1000)
+for cid in running_ids:
+    d = fetch_raw_stats(cid)
+    if not isinstance(d, dict):
+        continue
+    cpu = d.get("cpu_stats") or {}
+    pre = d.get("precpu_stats") or {}
+    mem = d.get("memory_stats") or {}
+    mdet = mem.get("stats") or {}
+    per_cpu = (cpu.get("cpu_usage") or {}).get("percpu_usage")
+    online = int(cpu.get("online_cpus") or (len(per_cpu) if isinstance(per_cpu, list) and per_cpu else 1) or 1)
+    mem_cache = mdet.get("inactive_file")
+    if mem_cache is None:
+        mem_cache = mdet.get("cache") or 0
+    net_rx = 0
+    net_tx = 0
+    nets = d.get("networks")
+    if isinstance(nets, dict):
+        for iface in nets.values():
+            if isinstance(iface, dict):
+                net_rx += int(iface.get("rx_bytes") or 0)
+                net_tx += int(iface.get("tx_bytes") or 0)
+    blk_read = 0
+    blk_write = 0
+    io_recs = (d.get("blkio_stats") or {}).get("io_service_bytes_recursive")
+    if isinstance(io_recs, list):
+        for entry in io_recs:
+            if not isinstance(entry, dict):
+                continue
+            op = str(entry.get("op") or "").lower()
+            val = int(entry.get("value") or 0)
+            if op == "read":
+                blk_read += val
+            elif op == "write":
+                blk_write += val
+    out[cid] = {
+        "cpuTotal": int((cpu.get("cpu_usage") or {}).get("total_usage") or 0),
+        "sysCpu": int(cpu.get("system_cpu_usage") or 0),
+        "preCpuTotal": int((pre.get("cpu_usage") or {}).get("total_usage") or 0),
+        "preSysCpu": int(pre.get("system_cpu_usage") or 0),
+        "onlineCpus": online,
+        "memUsage": int(mem.get("usage") or 0),
+        "memCache": int(mem_cache or 0),
+        "memLimit": int(mem.get("limit") or 0),
+        "netRx": net_rx,
+        "netTx": net_tx,
+        "blkRead": blk_read,
+        "blkWrite": blk_write,
+        "pids": int((d.get("pids_stats") or {}).get("current") or 0),
+        "ts": now_ms,
+    }
+
+print(json.dumps(out, separators=(",", ":")))
+PYEOF
+}
 
 probe_docker_containers() {
   if ! command -v docker >/dev/null 2>&1; then
@@ -477,11 +624,18 @@ while true; do
       CACHED_DEV_STACK=$(probe_dev_stack 2>/dev/null || echo "[]")
     fi
 
-    # Query Docker containers every 4 ticks (~12s) or on initial active tick
+    # Query Docker container metadata every 10 ticks (~30s) or on initial active tick
     CONTAINERS_TICKS=$((CONTAINERS_TICKS + 1))
-    if [ "$CONTAINERS_TICKS" -ge 4 ] || [ -z "$CACHED_CONTAINERS" ]; then
+    if [ "$CONTAINERS_TICKS" -ge 10 ] || [ -z "$CACHED_CONTAINERS" ]; then
       CONTAINERS_TICKS=0
       CACHED_CONTAINERS=$(probe_docker_containers 2>/dev/null || echo '{"status":"error","error":"Docker probe failed","items":[]}')
+    fi
+
+    # Query live container resource stats every 2 ticks (~6s) via Unix socket (zero CLI overhead)
+    CONTAINER_STATS_TICKS=$((CONTAINER_STATS_TICKS + 1))
+    if [ "$CONTAINER_STATS_TICKS" -ge 2 ] || [ "$CACHED_CONTAINER_STATS" = "{}" ]; then
+      CONTAINER_STATS_TICKS=0
+      CACHED_CONTAINER_STATS=$(probe_docker_stats 2>/dev/null || echo "{}")
     fi
 
     JSON_DATA=$(cat << JSON
@@ -508,7 +662,8 @@ while true; do
     "byMem": [ $PROCS_MEM ]
   },
   "devStack": $CACHED_DEV_STACK,
-  "containers": $CACHED_CONTAINERS
+  "containers": $CACHED_CONTAINERS,
+  "containerStats": $CACHED_CONTAINER_STATS
 }
 JSON
 )

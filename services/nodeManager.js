@@ -1,9 +1,51 @@
+const { computeContainerMetrics, pruneContainerSamples } = require('./dockerService');
+
 // In-Memory Multi-Node Registry & Telemetry Store
 const remoteNodes = new Map();
+// Per-node Map of containerId -> previous raw counters for delta CPU% and RX/TX rate math
+const remoteContainerSamples = new Map();
 
 const MAX_HISTORY = 24; // ~2 minutes of rolling history at 5s intervals
 const OFFLINE_THRESHOLD_MS = 45000; // 45 seconds without beacon marks node offline
 const VIEWER_TIMEOUT_MS = 12000; // 12 seconds inactivity means no viewer on dashboard
+
+function getNodeSampleMap(nodeId) {
+    let map = remoteContainerSamples.get(nodeId);
+    if (!map) {
+        map = new Map();
+        remoteContainerSamples.set(nodeId, map);
+    }
+    return map;
+}
+
+function sanitizePrecomputedStats(s) {
+    if (!s || typeof s !== 'object') return null;
+    const cpuPercent = Number(s.cpuPercent);
+    const memUsedBytes = Number(s.memUsedBytes);
+    const memLimitBytes = Number(s.memLimitBytes);
+    const memPercent = Number(s.memPercent);
+    const netRxBytes = Number(s.netRxBytes);
+    const netTxBytes = Number(s.netTxBytes);
+    const netRxSec = Number(s.netRxSec);
+    const netTxSec = Number(s.netTxSec);
+    const blockReadBytes = Number(s.blockReadBytes);
+    const blockWriteBytes = Number(s.blockWriteBytes);
+    const pids = Number(s.pids);
+
+    return {
+        cpuPercent: Number.isFinite(cpuPercent) && cpuPercent >= 0 ? Math.round(cpuPercent * 10) / 10 : 0,
+        memUsedBytes: Number.isFinite(memUsedBytes) && memUsedBytes >= 0 ? Math.round(memUsedBytes) : 0,
+        memLimitBytes: Number.isFinite(memLimitBytes) && memLimitBytes >= 0 ? Math.round(memLimitBytes) : 0,
+        memPercent: Number.isFinite(memPercent) && memPercent >= 0 ? Math.min(100, Math.round(memPercent * 10) / 10) : 0,
+        netRxBytes: Number.isFinite(netRxBytes) && netRxBytes >= 0 ? Math.round(netRxBytes) : 0,
+        netTxBytes: Number.isFinite(netTxBytes) && netTxBytes >= 0 ? Math.round(netTxBytes) : 0,
+        netRxSec: Number.isFinite(netRxSec) && netRxSec >= 0 ? Math.round(netRxSec) : 0,
+        netTxSec: Number.isFinite(netTxSec) && netTxSec >= 0 ? Math.round(netTxSec) : 0,
+        blockReadBytes: Number.isFinite(blockReadBytes) && blockReadBytes >= 0 ? Math.round(blockReadBytes) : 0,
+        blockWriteBytes: Number.isFinite(blockWriteBytes) && blockWriteBytes >= 0 ? Math.round(blockWriteBytes) : 0,
+        pids: Number.isFinite(pids) && pids >= 0 ? Math.floor(pids) : 0
+    };
+}
 
 let lastDashboardActivity = 0;
 
@@ -31,50 +73,85 @@ function isDashboardActive() {
     return (Date.now() - lastDashboardActivity) < VIEWER_TIMEOUT_MS;
 }
 
-function normalizeRemoteContainers(incoming, fallback) {
+function normalizeRemoteContainers(nodeId, incoming, fallback, containerStatsMap) {
+    const nodeSampleMap = getNodeSampleMap(nodeId);
+    const hasStatsOverlay = containerStatsMap && typeof containerStatsMap === 'object' && !Array.isArray(containerStatsMap);
+
     if (incoming && typeof incoming === 'object' && Array.isArray(incoming.items)) {
+        const activeIds = new Set();
+        const items = incoming.items.map(c => {
+            const commitFull = String(c.commitFull || c.commit || '').trim();
+            const commit = String(c.commit || (commitFull ? commitFull.slice(0, 7) : '')).trim();
+            const id = String(c.id || '').slice(0, 12);
+            const state = String(c.state || 'unknown');
+            const startedAt = (c.startedAt && !String(c.startedAt).startsWith('0001-01-01')) ? String(c.startedAt) : '';
+            const createdAt = (c.createdAt && !String(c.createdAt).startsWith('0001-01-01')) ? String(c.createdAt) : '';
+            const rebuiltAt = (c.rebuiltAt && !String(c.rebuiltAt).startsWith('0001-01-01')) ? String(c.rebuiltAt) : '';
+
+            let stats = null;
+            if (state === 'running' && id) {
+                activeIds.add(id);
+                const rawOverlay = hasStatsOverlay ? containerStatsMap[id] : null;
+                if (rawOverlay && typeof rawOverlay === 'object') {
+                    stats = computeContainerMetrics(rawOverlay, id, nodeSampleMap);
+                } else if (c.rawStats && typeof c.rawStats === 'object') {
+                    stats = computeContainerMetrics(c.rawStats, id, nodeSampleMap);
+                } else if (c.stats && typeof c.stats === 'object') {
+                    stats = sanitizePrecomputedStats(c.stats);
+                }
+            }
+
+            return {
+                id,
+                name: String(c.name || id).replace(/^\/+/, ''),
+                image: String(c.image || ''),
+                state,
+                statusText: String(c.statusText || c.state || 'unknown'),
+                health: String(c.health || 'none'),
+                healthFailingStreak: Number(c.healthFailingStreak) || 0,
+                healthLog: String(c.healthLog || ''),
+                restartCount: Number(c.restartCount) || 0,
+                ports: String(c.ports || ''),
+                createdAt,
+                startedAt,
+                rebuiltAt,
+                composeProject: String(c.composeProject || ''),
+                composeService: String(c.composeService || ''),
+                commit,
+                commitFull,
+                commitMessage: String(c.commitMessage || ''),
+                commitBranch: String(c.commitBranch || ''),
+                commitSource: String(c.commitSource || (commit ? 'oci-label' : 'none')),
+                repoUrl: String(c.repoUrl || ''),
+                stats
+            };
+        });
+
+        pruneContainerSamples(nodeSampleMap, activeIds);
         return {
             status: String(incoming.status || 'ok'),
             error: String(incoming.error || ''),
-            items: incoming.items.map(c => {
-                const commitFull = String(c.commitFull || c.commit || '').trim();
-                const commit = String(c.commit || (commitFull ? commitFull.slice(0, 7) : '')).trim();
-                const id = String(c.id || '').slice(0, 12);
-                const startedAt = (c.startedAt && !String(c.startedAt).startsWith('0001-01-01')) ? String(c.startedAt) : '';
-                const createdAt = (c.createdAt && !String(c.createdAt).startsWith('0001-01-01')) ? String(c.createdAt) : '';
-                const rebuiltAt = (c.rebuiltAt && !String(c.rebuiltAt).startsWith('0001-01-01')) ? String(c.rebuiltAt) : '';
-
-                return {
-                    id,
-                    name: String(c.name || id).replace(/^\/+/, ''),
-                    image: String(c.image || ''),
-                    state: String(c.state || 'unknown'),
-                    statusText: String(c.statusText || c.state || 'unknown'),
-                    health: String(c.health || 'none'),
-                    healthFailingStreak: Number(c.healthFailingStreak) || 0,
-                    healthLog: String(c.healthLog || ''),
-                    restartCount: Number(c.restartCount) || 0,
-                    ports: String(c.ports || ''),
-                    createdAt,
-                    startedAt,
-                    rebuiltAt,
-                    composeProject: String(c.composeProject || ''),
-                    composeService: String(c.composeService || ''),
-                    commit,
-                    commitFull,
-                    commitMessage: String(c.commitMessage || ''),
-                    commitBranch: String(c.commitBranch || ''),
-                    commitSource: String(c.commitSource || (commit ? 'oci-label' : 'none')),
-                    repoUrl: String(c.repoUrl || '')
-                };
-            })
+            items
         };
     }
 
     if (fallback && typeof fallback === 'object' && Array.isArray(fallback.items)) {
-        return fallback;
+        if (!hasStatsOverlay) return fallback;
+        const activeIds = new Set();
+        const items = fallback.items.map(c => {
+            if (c.state !== 'running' || !c.id) return { ...c, stats: null };
+            activeIds.add(c.id);
+            const rawOverlay = containerStatsMap[c.id];
+            if (rawOverlay && typeof rawOverlay === 'object') {
+                return { ...c, stats: computeContainerMetrics(rawOverlay, c.id, nodeSampleMap) };
+            }
+            return c;
+        });
+        pruneContainerSamples(nodeSampleMap, activeIds);
+        return { ...fallback, items };
     }
 
+    pruneContainerSamples(nodeSampleMap, new Set());
     return { status: 'unavailable', error: '', items: [] };
 }
 
@@ -151,7 +228,7 @@ function recordRemoteTelemetry(payload, clientIp = '') {
             devStack: (Array.isArray(payload.devStack) && payload.devStack.length > 0)
                 ? payload.devStack
                 : (existing.stats && Array.isArray(existing.stats.devStack) ? existing.stats.devStack : []),
-            containers: normalizeRemoteContainers(payload.containers, existing.stats?.containers)
+            containers: normalizeRemoteContainers(nodeId, payload.containers, existing.stats?.containers, payload.containerStats)
         };
 
         // Maintain in-memory time-series history
@@ -217,6 +294,7 @@ function getRemoteNode(nodeId) {
 }
 
 function removeRemoteNode(nodeId) {
+    remoteContainerSamples.delete(nodeId);
     return remoteNodes.delete(nodeId);
 }
 
