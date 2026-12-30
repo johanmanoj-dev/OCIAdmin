@@ -1,4 +1,8 @@
-function renderDashboardPage() {
+function renderDashboardPage(initialNodeId = 'local') {
+    const safeInitialNodeId = (typeof initialNodeId === 'string' && initialNodeId.trim())
+        ? initialNodeId.trim()
+        : 'local';
+    const serializedInitialNodeId = JSON.stringify(safeInitialNodeId).replace(/</g, '\\u003c');
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -141,6 +145,7 @@ function renderDashboardPage() {
             transition: all 150ms ease;
             white-space: nowrap;
             user-select: none;
+            text-decoration: none;
         }
 
         .node-pill:hover {
@@ -1372,10 +1377,10 @@ function renderDashboardPage() {
         <!-- Multi-Node Switcher Bar -->
         <section class="node-bar-container">
             <div class="node-pills-list" id="nodePillsList">
-                <button class="node-pill active" data-node="local" type="button">
+                <a class="node-pill${safeInitialNodeId === 'local' ? ' active' : ''}" data-node="local" href="/nodes/local">
                     <span class="node-status-dot"></span>
                     <span>Xeops-BuyZen</span>
-                </button>
+                </a>
             </div>
             <button class="btn-connect-node" id="btnOpenConnectModal" type="button">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -1734,8 +1739,38 @@ function renderDashboardPage() {
 
     <script>
         const MAX_TICKS = 20;
-        let activeNodeId = 'local';
+        let activeNodeId = ${serializedInitialNodeId};
         let activeNodeToken = '';
+
+        function getNodeRouteUrl(nodeId) {
+            return '/nodes/' + encodeURIComponent(nodeId || 'local');
+        }
+
+        function getNodeIdFromPathname(pathname) {
+            const match = String(pathname || '').match(new RegExp('^/nodes/([^/?#]+)'));
+            if (!match) return 'local';
+            try {
+                return decodeURIComponent(match[1]) || 'local';
+            } catch {
+                return 'local';
+            }
+        }
+
+        function switchToNode(nodeId, pushHistory = true) {
+            const targetId = (nodeId && String(nodeId).trim()) ? String(nodeId).trim() : 'local';
+            activeNodeId = targetId;
+            closeContainerModal();
+            document.querySelectorAll('.node-pill').forEach(p => {
+                p.classList.toggle('active', p.dataset.node === targetId);
+            });
+            if (pushHistory) {
+                const nextUrl = getNodeRouteUrl(targetId);
+                if (window.location.pathname !== nextUrl) {
+                    window.history.pushState({ nodeId: targetId }, '', nextUrl);
+                }
+            }
+            fetchActiveStats();
+        }
 
         // In-memory histories mapped by nodeId
         const nodeHistories = {
@@ -2348,22 +2383,21 @@ function renderDashboardPage() {
                 pillsContainer.innerHTML = '';
 
                 data.nodes.forEach(n => {
-                    const btn = document.createElement('button');
-                    btn.className = 'node-pill' + (n.id === activeNodeId ? ' active' : '');
-                    btn.type = 'button';
-                    btn.dataset.node = n.id;
-                    
+                    const link = document.createElement('a');
+                    link.className = 'node-pill' + (n.id === activeNodeId ? ' active' : '');
+                    link.href = getNodeRouteUrl(n.id);
+                    link.dataset.node = n.id;
+
                     const dotClass = n.isOnline ? 'node-status-dot' : 'node-status-dot offline';
-                    btn.innerHTML = '<span class="' + dotClass + '"></span><span>' + n.name + '</span>';
-                    btn.addEventListener('click', () => {
-                        activeNodeId = n.id;
-                        closeContainerModal();
-                        document.querySelectorAll('.node-pill').forEach(p => p.classList.remove('active'));
-                        btn.classList.add('active');
-                        fetchActiveStats();
+                    link.innerHTML = '<span class="' + dotClass + '"></span><span>' + escapeHtml(n.name) + '</span>';
+                    link.addEventListener('click', (e) => {
+                        // Allow Ctrl/Cmd/Shift/middle-click to open VM in a new tab
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                        e.preventDefault();
+                        switchToNode(n.id, true);
                     });
 
-                    pillsContainer.appendChild(btn);
+                    pillsContainer.appendChild(link);
                 });
             } catch (e) {
                 console.error("Error fetching nodes list:", e);
@@ -2381,14 +2415,19 @@ function renderDashboardPage() {
                     window.location.href = '/login';
                     return;
                 }
+                if (res.status === 404) {
+                    document.getElementById('activeNodeSub').innerText = 'Node not found: ' + activeNodeId + ' (waiting for agent beacon or select another node)';
+                    return;
+                }
                 if (!res.ok) return;
 
                 const data = await res.json();
                 const nodeInfo = data.node || {};
                 const stats = data.stats || {};
 
-                // Update node title bar
+                // Update node title bar and browser tab title
                 document.getElementById('activeNodeSub').innerText = 'Active Node: ' + (nodeInfo.name || activeNodeId) + (nodeInfo.ip ? ' • ' + nodeInfo.ip : '');
+                document.title = 'OCI Telemetry Console | ' + (nodeInfo.name || activeNodeId);
 
                 const memNum = parseFloat(stats.memPercent) || 0;
                 const cpuNum = parseFloat(stats.cpuPercent) || 0;
@@ -2617,6 +2656,13 @@ function renderDashboardPage() {
             } catch (err) {
                 copyBtnText.innerText = 'Select text above';
             }
+        });
+
+        window.addEventListener('popstate', (e) => {
+            const nextNodeId = (e.state && e.state.nodeId)
+                ? e.state.nodeId
+                : getNodeIdFromPathname(window.location.pathname);
+            switchToNode(nextNodeId, false);
         });
 
         // Initialize & Poll
