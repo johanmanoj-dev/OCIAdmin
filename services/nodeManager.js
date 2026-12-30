@@ -256,6 +256,34 @@ function recordRemoteTelemetry(payload, clientIp = '') {
     };
 }
 
+function toNodeSlug(name) {
+    const raw = String(name || '').trim().toLowerCase();
+    const slug = raw
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+    return slug || 'node';
+}
+
+function resolveRemoteNodeEntry(nodeRef) {
+    const ref = String(nodeRef || '').trim();
+    if (!ref) return null;
+
+    // 1. Exact nodeId match
+    if (remoteNodes.has(ref)) {
+        return remoteNodes.get(ref);
+    }
+
+    // 2. Match by exact VM name (case-insensitive) or URL slug
+    const refLower = ref.toLowerCase();
+    const refSlug = toNodeSlug(ref);
+    for (const node of remoteNodes.values()) {
+        if (String(node.name || '').toLowerCase() === refLower) return node;
+        if (toNodeSlug(node.name) === refSlug) return node;
+    }
+
+    return null;
+}
+
 function getRemoteNodesList() {
     const now = Date.now();
     const list = [];
@@ -266,6 +294,7 @@ function getRemoteNodesList() {
         list.push({
             id: node.id,
             name: node.name,
+            slug: toNodeSlug(node.name),
             ip: node.ip,
             isLocal: false,
             isOnline,
@@ -278,8 +307,8 @@ function getRemoteNodesList() {
     return list;
 }
 
-function getRemoteNode(nodeId) {
-    const node = remoteNodes.get(nodeId);
+function getRemoteNode(nodeRef) {
+    const node = resolveRemoteNodeEntry(nodeRef);
     if (!node) return null;
 
     const now = Date.now();
@@ -288,14 +317,17 @@ function getRemoteNode(nodeId) {
 
     return {
         ...node,
+        slug: toNodeSlug(node.name),
         isOnline,
         isStandby: node.isStandby && !active
     };
 }
 
-function removeRemoteNode(nodeId) {
-    remoteContainerSamples.delete(nodeId);
-    return remoteNodes.delete(nodeId);
+function removeRemoteNode(nodeRef) {
+    const node = resolveRemoteNodeEntry(nodeRef);
+    if (!node) return false;
+    remoteContainerSamples.delete(node.id);
+    return remoteNodes.delete(node.id);
 }
 
 module.exports = {
@@ -303,6 +335,7 @@ module.exports = {
     getRemoteNodesList,
     getRemoteNode,
     removeRemoteNode,
+    toNodeSlug,
     touchDashboardActivity,
     isDashboardActive
 };

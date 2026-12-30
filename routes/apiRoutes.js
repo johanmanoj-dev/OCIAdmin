@@ -29,13 +29,22 @@ router.post('/nodes/report', (req, res) => {
     }
 });
 
+const LOCAL_NODE_NAME = 'ARM Primary (130.210.115.179)';
+const LOCAL_NODE_SLUG = nodeManager.toNodeSlug(LOCAL_NODE_NAME);
+
+function isLocalNodeRef(ref) {
+    const lower = String(ref || '').trim().toLowerCase();
+    return lower === 'local' || lower === LOCAL_NODE_SLUG || lower === 'xeops-buyzen';
+}
+
 // 2. List all available nodes (Protected)
 router.get('/nodes', requireAuth, (req, res) => {
     nodeManager.touchDashboardActivity();
     const remote = nodeManager.getRemoteNodesList();
     const local = {
         id: 'local',
-        name: 'ARM Primary (130.210.115.179)',
+        name: LOCAL_NODE_NAME,
+        slug: LOCAL_NODE_SLUG,
         isLocal: true,
         isOnline: true
     };
@@ -51,13 +60,14 @@ router.get('/nodes/:nodeId/stats', requireAuth, async (req, res) => {
     nodeManager.touchDashboardActivity();
     const { nodeId } = req.params;
 
-    if (nodeId === 'local') {
+    if (isLocalNodeRef(nodeId)) {
         try {
             const stats = await getSystemStats();
             return res.json({
                 node: {
                     id: 'local',
-                    name: 'ARM Primary (130.210.115.179)',
+                    name: LOCAL_NODE_NAME,
+                    slug: LOCAL_NODE_SLUG,
                     isLocal: true,
                     isOnline: true
                 },
@@ -77,6 +87,7 @@ router.get('/nodes/:nodeId/stats', requireAuth, async (req, res) => {
         node: {
             id: remoteNode.id,
             name: remoteNode.name,
+            slug: remoteNode.slug,
             ip: remoteNode.ip,
             isLocal: false,
             isOnline: remoteNode.isOnline,
@@ -90,7 +101,7 @@ router.get('/nodes/:nodeId/stats', requireAuth, async (req, res) => {
 // 4. Delete remote node (Protected)
 router.delete('/nodes/:nodeId', requireAuth, (req, res) => {
     const { nodeId } = req.params;
-    if (nodeId === 'local') {
+    if (isLocalNodeRef(nodeId)) {
         return res.status(400).json({ error: 'Cannot remove primary local node' });
     }
     const removed = nodeManager.removeRemoteNode(nodeId);

@@ -4,7 +4,7 @@ const { renderDashboardPage } = require('../views/dashboardView');
 const nodeManager = require('../services/nodeManager');
 
 const router = express.Router();
-const VALID_NODE_ID = /^[a-zA-Z0-9._-]{1,64}$/;
+const VALID_NODE_ID = /^[a-zA-Z0-9._-]{1,80}$/;
 
 // GET / (Protected) - Default primary local node view
 router.get('/', requireAuth, (req, res) => {

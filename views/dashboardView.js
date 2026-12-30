@@ -1742,9 +1742,35 @@ function renderDashboardPage(initialNodeId = 'local') {
         const MAX_TICKS = 20;
         let activeNodeId = ${serializedInitialNodeId};
         let activeNodeToken = '';
+        let knownNodes = [];
 
-        function getNodeRouteUrl(nodeId) {
-            return '/nodes/' + encodeURIComponent(nodeId || 'local');
+        function toNodeSlug(name) {
+            const raw = String(name || '').trim().toLowerCase();
+            const slug = raw.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+            return slug || 'node';
+        }
+
+        function findNodeMatch(ref) {
+            const target = String(ref || '').trim();
+            if (!target) return null;
+            const targetLower = target.toLowerCase();
+            const targetSlug = toNodeSlug(target);
+            return knownNodes.find(n =>
+                n.id === target ||
+                (n.slug && n.slug.toLowerCase() === targetLower) ||
+                toNodeSlug(n.name) === targetSlug
+            ) || null;
+        }
+
+        function getNodeRouteUrl(nodeOrRef) {
+            if (nodeOrRef && typeof nodeOrRef === 'object') {
+                return '/nodes/' + encodeURIComponent(nodeOrRef.slug || toNodeSlug(nodeOrRef.name) || nodeOrRef.id || 'local');
+            }
+            const matched = findNodeMatch(nodeOrRef);
+            if (matched) {
+                return '/nodes/' + encodeURIComponent(matched.slug || toNodeSlug(matched.name) || matched.id);
+            }
+            return '/nodes/' + encodeURIComponent(toNodeSlug(nodeOrRef || 'local'));
         }
 
         function getNodeIdFromPathname(pathname) {
@@ -1757,15 +1783,16 @@ function renderDashboardPage(initialNodeId = 'local') {
             }
         }
 
-        function switchToNode(nodeId, pushHistory = true) {
-            const targetId = (nodeId && String(nodeId).trim()) ? String(nodeId).trim() : 'local';
+        function switchToNode(nodeRef, pushHistory = true) {
+            const matched = findNodeMatch(nodeRef);
+            const targetId = matched ? matched.id : ((nodeRef && String(nodeRef).trim()) ? String(nodeRef).trim() : 'local');
             activeNodeId = targetId;
             closeContainerModal();
             document.querySelectorAll('.node-pill').forEach(p => {
                 p.classList.toggle('active', p.dataset.node === targetId);
             });
             if (pushHistory) {
-                const nextUrl = getNodeRouteUrl(targetId);
+                const nextUrl = getNodeRouteUrl(matched || targetId);
                 if (window.location.pathname !== nextUrl) {
                     window.history.pushState({ nodeId: targetId }, '', nextUrl);
                 }
@@ -2378,15 +2405,21 @@ function renderDashboardPage(initialNodeId = 'local') {
                 }
                 const data = await res.json();
                 activeNodeToken = data.activeToken || '';
+                knownNodes = Array.isArray(data.nodes) ? data.nodes : [];
                 updateInstallCommand();
+
+                const matchedActive = findNodeMatch(activeNodeId);
+                if (matchedActive) {
+                    activeNodeId = matchedActive.id;
+                }
 
                 const pillsContainer = document.getElementById('nodePillsList');
                 pillsContainer.innerHTML = '';
 
-                data.nodes.forEach(n => {
+                knownNodes.forEach(n => {
                     const link = document.createElement('a');
                     link.className = 'node-pill' + (n.id === activeNodeId ? ' active' : '');
-                    link.href = getNodeRouteUrl(n.id);
+                    link.href = getNodeRouteUrl(n);
                     link.dataset.node = n.id;
 
                     const dotClass = n.isOnline ? 'node-status-dot' : 'node-status-dot offline';
