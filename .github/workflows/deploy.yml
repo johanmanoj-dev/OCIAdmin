@@ -22,10 +22,11 @@ jobs:
             cd /home/ubuntu/ociadmin
 
             echo "Pulling latest changes from main branch..."
+            git checkout -- package-lock.json
             git pull origin main
 
             echo "Installing production dependencies..."
-            npm install --omit=dev
+            npm ci --omit=dev
 
             echo "Restarting application with PM2..."
             pm2 restart ociadmin --update-env
