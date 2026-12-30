@@ -1,4 +1,6 @@
 const { computeContainerMetrics, pruneContainerSamples } = require('./dockerService');
+const alertService = require('./alertService');
+const config = require('../config');
 
 // In-Memory Multi-Node Registry & Telemetry Store
 const remoteNodes = new Map();
@@ -6,7 +8,9 @@ const remoteNodes = new Map();
 const remoteContainerSamples = new Map();
 
 const MAX_HISTORY = 24; // ~2 minutes of rolling history at 5s intervals
-const OFFLINE_THRESHOLD_MS = 45000; // 45 seconds without beacon marks node offline
+const OFFLINE_THRESHOLD_MS = config.alerts?.offlineThresholdMs || 300000; // 5 minutes without beacon marks node offline (handles 2-min idle cadence)
+const IDLE_REPORT_INTERVAL_SEC = 120; // 2 minutes idle telemetry cadence when no web client is open
+const ACTIVE_REPORT_INTERVAL_SEC = 3; // 3 seconds live streaming when web UI is open
 const VIEWER_TIMEOUT_MS = 12000; // 12 seconds inactivity means no viewer on dashboard
 
 function getNodeSampleMap(nodeId) {
@@ -251,10 +255,20 @@ function recordRemoteTelemetry(payload, clientIp = '') {
 
     remoteNodes.set(nodeId, existing);
     const active = isDashboardActive();
+
+    if (!standby && existing.stats) {
+        alertService.evaluateNode({
+            nodeId: existing.id,
+            nodeName: existing.name,
+            nodeSlug: toNodeSlug(existing.name),
+            stats: existing.stats
+        });
+    }
+
     return {
         node: existing,
         active,
-        interval: active ? 3 : 15
+        interval: active ? ACTIVE_REPORT_INTERVAL_SEC : IDLE_REPORT_INTERVAL_SEC
     };
 }
 
@@ -329,6 +343,7 @@ function removeRemoteNode(nodeRef) {
     const node = resolveRemoteNodeEntry(nodeRef);
     if (!node) return false;
     remoteContainerSamples.delete(node.id);
+    alertService.removeNode(node.id);
     return remoteNodes.delete(node.id);
 }
 

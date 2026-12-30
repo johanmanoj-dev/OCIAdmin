@@ -555,10 +555,9 @@ probe_dev_stack() {
 }
 
 while true; do
-  if [ "$IS_ACTIVE" = "true" ]; then
-    # Active mode: collect CPU, RAM, Disk, Uptime and Network
-    MEM_TOTAL_KB=$(grep MemTotal /proc/meminfo 2>/dev/null | awk '{print $2}')
-    MEM_AVAIL_KB=$(grep MemAvailable /proc/meminfo 2>/dev/null | awk '{print $2}')
+  # Always collect core vitals + Docker state/stats (every 3s active, every 120s idle for 24/7 alerting)
+  MEM_TOTAL_KB=$(grep MemTotal /proc/meminfo 2>/dev/null | awk '{print $2}')
+  MEM_AVAIL_KB=$(grep MemAvailable /proc/meminfo 2>/dev/null | awk '{print $2}')
 
     if [ -n "$MEM_TOTAL_KB" ] && [ -n "$MEM_AVAIL_KB" ] && [ "$MEM_TOTAL_KB" -gt 0 ]; then
       MEM_USED_KB=$((MEM_TOTAL_KB - MEM_AVAIL_KB))
@@ -645,27 +644,31 @@ while true; do
     LAST_NET_TX=$CURR_NET_TX
     LAST_NET_TIME=$CURR_NET_TIME
 
-    # Top 10 heavy processes by CPU and Memory (excluding measurement subshells and probes)
-    PROCS_CPU=$(ps -eo pid,user,%cpu,%mem,comm --sort=-%cpu 2>/dev/null | awk 'NR>1 && $5 !~ /^(ps|head|awk|grep|sh|bash)$/ { if (c++ < 10) printf "%s{\"pid\":%d,\"user\":\"%s\",\"cpu\":%s,\"mem\":%s,\"name\":\"%s\"}", (c>1?",":""), $1, $2, $3, $4, $5 }')
-    PROCS_MEM=$(ps -eo pid,user,%cpu,%mem,comm --sort=-%mem 2>/dev/null | awk 'NR>1 && $5 !~ /^(ps|head|awk|grep|sh|bash)$/ { if (c++ < 10) printf "%s{\"pid\":%d,\"user\":\"%s\",\"cpu\":%s,\"mem\":%s,\"name\":\"%s\"}", (c>1?",":""), $1, $2, $3, $4, $5 }')
+    # Collect heavy process table & dev stack only when someone is viewing the dashboard
+    if [ "$IS_ACTIVE" = "true" ]; then
+      PROCS_CPU=$(ps -eo pid,user,%cpu,%mem,comm --sort=-%cpu 2>/dev/null | awk 'NR>1 && $5 !~ /^(ps|head|awk|grep|sh|bash)$/ { if (c++ < 10) printf "%s{\"pid\":%d,\"user\":\"%s\",\"cpu\":%s,\"mem\":%s,\"name\":\"%s\"}", (c>1?",":""), $1, $2, $3, $4, $5 }')
+      PROCS_MEM=$(ps -eo pid,user,%cpu,%mem,comm --sort=-%mem 2>/dev/null | awk 'NR>1 && $5 !~ /^(ps|head|awk|grep|sh|bash)$/ { if (c++ < 10) printf "%s{\"pid\":%d,\"user\":\"%s\",\"cpu\":%s,\"mem\":%s,\"name\":\"%s\"}", (c>1?",":""), $1, $2, $3, $4, $5 }')
 
-    # Query dev stack every 10 ticks (30s) or on initial startup
-    DEV_STACK_TICKS=$((DEV_STACK_TICKS + 1))
-    if [ "$DEV_STACK_TICKS" -ge 10 ] || [ "$CACHED_DEV_STACK" = "[]" ]; then
-      DEV_STACK_TICKS=0
-      CACHED_DEV_STACK=$(probe_dev_stack 2>/dev/null || echo "[]")
+      DEV_STACK_TICKS=$((DEV_STACK_TICKS + 1))
+      if [ "$DEV_STACK_TICKS" -ge 10 ] || [ "$CACHED_DEV_STACK" = "[]" ]; then
+        DEV_STACK_TICKS=0
+        CACHED_DEV_STACK=$(probe_dev_stack 2>/dev/null || echo "[]")
+      fi
+    else
+      PROCS_CPU=""
+      PROCS_MEM=""
     fi
 
-    # Query Docker container metadata every 10 ticks (~30s) or on initial active tick
+    # Query Docker container metadata (every 10 ticks active / every tick in 2m idle mode)
     CONTAINERS_TICKS=$((CONTAINERS_TICKS + 1))
-    if [ "$CONTAINERS_TICKS" -ge 10 ] || [ -z "$CACHED_CONTAINERS" ]; then
+    if [ "$IS_ACTIVE" != "true" ] || [ "$CONTAINERS_TICKS" -ge 10 ] || [ -z "$CACHED_CONTAINERS" ]; then
       CONTAINERS_TICKS=0
       CACHED_CONTAINERS=$(probe_docker_containers 2>/dev/null || echo '{"status":"error","error":"Docker probe failed","items":[]}')
     fi
 
-    # Query live container resource stats every 2 ticks (~6s) via Unix socket (zero CLI overhead)
+    # Query live container resource stats (every 2 ticks active / every tick in 2m idle mode)
     CONTAINER_STATS_TICKS=$((CONTAINER_STATS_TICKS + 1))
-    if [ "$CONTAINER_STATS_TICKS" -ge 2 ] || [ "$CACHED_CONTAINER_STATS" = "{}" ]; then
+    if [ "$IS_ACTIVE" != "true" ] || [ "$CONTAINER_STATS_TICKS" -ge 2 ] || [ "$CACHED_CONTAINER_STATS" = "{}" ]; then
       CONTAINER_STATS_TICKS=0
       CACHED_CONTAINER_STATS=$(probe_docker_stats 2>/dev/null || echo "{}")
     fi
@@ -701,10 +704,6 @@ while true; do
 }
 JSON
 )
-  else
-    # Standby mode: Zero metric calculations run on this machine!
-    JSON_DATA="{\"nodeId\":\"$NODE_ID\",\"name\":\"$NODE_NAME\",\"standby\":true}"
-  fi
 
   # Transmit payload and receive Hub active status
   RESPONSE=$(curl -s -m 4 -X POST "$REPORT_URL" \
@@ -712,13 +711,13 @@ JSON
     -H "x-node-token: $NODE_TOKEN" \
     -d "$JSON_DATA" 2>/dev/null || echo "{}")
 
-  # If Hub reports active dashboard viewer, switch to active streaming (3s)
+  # If Hub reports active dashboard viewer, switch to active streaming (3s); otherwise 120s idle alert check
   if echo "$RESPONSE" | grep -q '"active":true'; then
     IS_ACTIVE=true
     SLEEP_INTERVAL=3
   else
     IS_ACTIVE=false
-    SLEEP_INTERVAL=15
+    SLEEP_INTERVAL=120
   fi
 
   sleep $SLEEP_INTERVAL
@@ -789,6 +788,6 @@ echo ""
 echo "========================================================="
 echo " ✓ OCI Telemetry Agent installed and running persistently!"
 echo "   Status: Active (Systemd: oci-agent.service)"
-echo "   Mode:   Adaptive On-Demand (Standby 15s / Live 3s)"
+echo "   Mode:   Adaptive On-Demand (Idle 120s / Live 3s)"
 echo "   View live stats on: $HUB_URL"
 echo "========================================================="

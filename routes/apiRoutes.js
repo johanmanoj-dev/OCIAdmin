@@ -2,6 +2,7 @@ const express = require('express');
 const { requireAuth } = require('../middleware/auth');
 const { getSystemStats } = require('../services/telemetryService');
 const nodeManager = require('../services/nodeManager');
+const alertService = require('../services/alertService');
 const config = require('../config');
 
 const router = express.Router();
@@ -63,6 +64,12 @@ router.get('/nodes/:nodeId/stats', requireAuth, async (req, res) => {
     if (isLocalNodeRef(nodeId)) {
         try {
             const stats = await getSystemStats();
+            alertService.evaluateNode({
+                nodeId: 'local',
+                nodeName: LOCAL_NODE_NAME,
+                nodeSlug: LOCAL_NODE_SLUG,
+                stats
+            });
             return res.json({
                 node: {
                     id: 'local',
@@ -108,11 +115,23 @@ router.delete('/nodes/:nodeId', requireAuth, (req, res) => {
     return res.json({ success: removed });
 });
 
-// 5. Primary Node Stats (Backward compatible fallback)
+// 5. Send test alert email (Protected)
+router.post('/alerts/test', requireAuth, async (req, res) => {
+    const result = await alertService.sendTestAlert();
+    return res.status(result.sent ? 200 : 400).json(result);
+});
+
+// 6. Primary Node Stats (Backward compatible fallback)
 router.get('/stats', requireAuth, async (req, res) => {
     nodeManager.touchDashboardActivity();
     try {
         const stats = await getSystemStats();
+        alertService.evaluateNode({
+            nodeId: 'local',
+            nodeName: LOCAL_NODE_NAME,
+            nodeSlug: LOCAL_NODE_SLUG,
+            stats
+        });
         res.json(stats);
     } catch (e) {
         res.status(500).json({ error: e.message });
