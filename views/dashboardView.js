@@ -1587,26 +1587,6 @@ function renderDashboardPage() {
             </section>
         </div>
 
-        <!-- Dev Stack & Service Health Grid -->
-        <section class="telemetry-card devstack-card">
-            <div class="card-header-row" style="margin-bottom: 4px;">
-                <div class="metric-label-group">
-                    <span class="metric-title" style="color: #a1a1aa;">Dev Stack &bull; Toolchain & Daemons</span>
-                    <div class="metric-headline" style="align-items: center;">
-                        <span class="process-card-title">Services & Runtimes</span>
-                        <span class="process-card-sub" id="devStackNodeSubtitle">Node Inspector</span>
-                    </div>
-                </div>
-                <div>
-                    <span id="devStackSummaryPill" class="devstack-summary-pill">Scanning...</span>
-                </div>
-            </div>
-
-            <div class="devstack-grid" id="devStackGrid">
-                <!-- Dynamically populated -->
-            </div>
-        </section>
-
         <!-- Docker Containers Monitor -->
         <section class="telemetry-card docker-card">
             <div class="card-header-row" style="margin-bottom: 4px;">
@@ -1633,6 +1613,26 @@ function renderDashboardPage() {
 
             <div class="docker-grid" id="dockerGrid">
                 <div class="docker-empty-state">Checking Docker containers...</div>
+            </div>
+        </section>
+
+        <!-- Dev Stack & Service Health Grid -->
+        <section class="telemetry-card devstack-card">
+            <div class="card-header-row" style="margin-bottom: 4px;">
+                <div class="metric-label-group">
+                    <span class="metric-title" style="color: #a1a1aa;">Dev Stack &bull; Toolchain & Daemons</span>
+                    <div class="metric-headline" style="align-items: center;">
+                        <span class="process-card-title">Services & Runtimes</span>
+                        <span class="process-card-sub" id="devStackNodeSubtitle">Node Inspector</span>
+                    </div>
+                </div>
+                <div>
+                    <span id="devStackSummaryPill" class="devstack-summary-pill">Scanning...</span>
+                </div>
+            </div>
+
+            <div class="devstack-grid" id="devStackGrid">
+                <!-- Dynamically populated -->
             </div>
         </section>
 
