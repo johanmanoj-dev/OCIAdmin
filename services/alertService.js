@@ -32,7 +32,9 @@ function buildEmailContent({ kind, nodeName, nodeSlug, containerName, title, sum
     const isRecovery = kind === 'recovery';
     const isTest = kind === 'test';
     const tag = isTest ? 'TEST' : (isRecovery ? 'RESOLVED' : 'ALERT');
-    const accent = isTest ? '#38bdf8' : (isRecovery ? '#22c55e' : '#ef4444');
+    const accent = isTest ? '#0284c7' : (isRecovery ? '#16a34a' : '#dc2626');
+    const badgeBg = isTest ? '#e0f2fe' : (isRecovery ? '#dcfce7' : '#fee2e2');
+    const badgeBorder = isTest ? '#bae6fd' : (isRecovery ? '#bbf7d0' : '#fecaca');
     const target = containerName ? `${nodeName} / ${containerName}` : nodeName;
     const subject = `[${tag}] ${target} — ${title}`;
     const nodeUrl = `${hubPublicUrl}/nodes/${encodeURIComponent(nodeSlug || 'local')}`;
@@ -49,29 +51,88 @@ function buildEmailContent({ kind, nodeName, nodeSlug, containerName, title, sum
         `Dashboard: ${nodeUrl}`
     ].filter(Boolean);
 
-    const htmlRows = detailRows.map(d => `
+    const htmlRows = detailRows.map((d, idx) => {
+        const borderTop = idx === 0 ? '' : 'border-top:1px solid #f1f5f9;';
+        return `
         <tr>
-            <td style="padding:6px 12px 6px 0;color:#71717a;font-size:12px;white-space:nowrap;">${escapeHtml(d.label)}</td>
-            <td style="padding:6px 0;color:#e4e4e7;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHtml(d.value)}</td>
-        </tr>`).join('');
+            <td style="padding:10px 16px 10px 0;${borderTop}color:#64748b;font-size:13px;font-weight:500;white-space:nowrap;vertical-align:top;width:130px;">${escapeHtml(d.label)}</td>
+            <td style="padding:10px 0;${borderTop}color:#0f172a;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;word-break:break-word;vertical-align:top;">${escapeHtml(d.value)}</td>
+        </tr>`;
+    }).join('');
 
     const html = `<!DOCTYPE html>
-<html>
-<body style="margin:0;padding:24px;background:#000000;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#ffffff;">
-  <div style="max-width:560px;margin:0 auto;background:#050505;border:1px solid #1f1f1f;border-radius:14px;padding:24px;">
-    <div style="display:inline-block;font-size:11px;font-weight:700;letter-spacing:0.06em;color:${accent};border:1px solid ${accent}44;background:${accent}14;padding:4px 10px;border-radius:999px;margin-bottom:14px;">
-      ${escapeHtml(tag)}
-    </div>
-    <h1 style="margin:0 0 6px 0;font-size:18px;font-weight:700;color:#ffffff;">${escapeHtml(title)}</h1>
-    <div style="font-size:13px;color:#a1a1aa;margin-bottom:16px;">${escapeHtml(target)}</div>
-    ${summary ? `<p style="margin:0 0 16px 0;font-size:13px;line-height:1.5;color:#e4e4e7;">${escapeHtml(summary)}</p>` : ''}
-    ${htmlRows ? `<table style="width:100%;border-collapse:collapse;border-top:1px solid #181818;padding-top:10px;margin-bottom:16px;">${htmlRows}</table>` : ''}
-    ${logText ? `<div style="background:#000000;border:1px solid #1f1f1f;border-radius:8px;padding:10px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#d4d4d8;white-space:pre-wrap;word-break:break-word;margin-bottom:16px;">${escapeHtml(logText)}</div>` : ''}
-    <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid #181818;padding-top:14px;font-size:11px;color:#71717a;">
-      <span>${escapeHtml(timestamp)}</span>
-      <a href="${escapeHtml(nodeUrl)}" style="color:#38bdf8;text-decoration:none;font-weight:600;">Open Dashboard →</a>
-    </div>
-  </div>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:32px 16px;background-color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;color:#0f172a;-webkit-font-smoothing:antialiased;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:580px;margin:0 auto;background-color:#ffffff;border:1px solid #e4e4e7;border-radius:12px;overflow:hidden;box-shadow:0 1px 3px rgba(15,23,42,0.06);">
+    <!-- Top Accent Bar -->
+    <tr>
+      <td style="height:4px;background-color:${accent};font-size:0;line-height:0;">&nbsp;</td>
+    </tr>
+
+    <!-- Header -->
+    <tr>
+      <td style="padding:24px 28px 18px 28px;border-bottom:1px solid #f1f5f9;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+          <tr>
+            <td style="vertical-align:middle;">
+              <div style="font-size:13px;font-weight:700;letter-spacing:-0.01em;color:#0f172a;">OCI Telemetry Console</div>
+              <div style="font-size:11px;color:#64748b;margin-top:2px;">Infrastructure &amp; Container Alert</div>
+            </td>
+            <td align="right" style="vertical-align:middle;">
+              <span style="display:inline-block;font-size:11px;font-weight:700;letter-spacing:0.06em;color:${accent};background-color:${badgeBg};border:1px solid ${badgeBorder};padding:4px 10px;border-radius:999px;">
+                ${escapeHtml(tag)}
+              </span>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+
+    <!-- Main Content -->
+    <tr>
+      <td style="padding:24px 28px;">
+        <h1 style="margin:0 0 6px 0;font-size:20px;font-weight:700;letter-spacing:-0.02em;color:#09090b;line-height:1.3;">${escapeHtml(title)}</h1>
+        <div style="font-size:13px;font-weight:600;color:#475569;margin-bottom:14px;">${escapeHtml(target)}</div>
+        ${summary ? `<p style="margin:0 0 20px 0;font-size:14px;line-height:1.6;color:#334155;">${escapeHtml(summary)}</p>` : ''}
+
+        ${htmlRows ? `
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#fafafa;border:1px solid #e4e4e7;border-radius:8px;padding:4px 16px;margin-bottom:20px;">
+          ${htmlRows}
+        </table>` : ''}
+
+        ${logText ? `
+        <div style="margin-bottom:20px;">
+          <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:#64748b;margin-bottom:6px;">Latest Log Output</div>
+          <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;line-height:1.5;color:#1e293b;white-space:pre-wrap;word-break:break-word;">${escapeHtml(logText)}</div>
+        </div>` : ''}
+
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+          <tr>
+            <td style="border-radius:8px;background-color:#09090b;">
+              <a href="${escapeHtml(nodeUrl)}" style="display:inline-block;padding:10px 18px;font-size:13px;font-weight:600;color:#ffffff;text-decoration:none;">Open Node Dashboard &rarr;</a>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+
+    <!-- Footer -->
+    <tr>
+      <td style="padding:14px 28px;background-color:#fafafa;border-top:1px solid #f1f5f9;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+          <tr>
+            <td style="font-size:11px;color:#64748b;">${escapeHtml(timestamp)}</td>
+            <td align="right" style="font-size:11px;color:#94a3b8;">Automated alert &bull; ociadmin.xeops.in</td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
 </body>
 </html>`;
 
