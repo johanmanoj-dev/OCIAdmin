@@ -1,4 +1,5 @@
 const fs = require('fs');
+const os = require('os');
 const si = require('systeminformation');
 const { execSync } = require('child_process');
 const { getDockerContainers } = require('./dockerService');
@@ -374,6 +375,8 @@ async function getSystemStats() {
         memUsedMB,
         memTotalMB,
         cpuPercent: cpu.currentLoad.toFixed(1),
+        loadAvg1m: (os.loadavg()[0] || 0).toFixed(2),
+        cpuCores: os.cpus().length || 1,
         diskTotalGB,
         diskUsedGB,
         diskFreeGB,

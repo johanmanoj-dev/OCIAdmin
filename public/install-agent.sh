@@ -75,6 +75,8 @@ SLEEP_INTERVAL=10
 LAST_NET_RX=0
 LAST_NET_TX=0
 LAST_NET_TIME=0
+LAST_CPU_TOTAL=0
+LAST_CPU_IDLE=0
 DEV_STACK_TICKS=0
 CACHED_DEV_STACK="[]"
 CONTAINERS_TICKS=0
@@ -569,9 +571,39 @@ while true; do
       MEM_PERCENT="0.0"
     fi
 
+    # Real-time CPU utilization from /proc/stat delta (Task Manager / htop style, 0-100%)
     CPU_LOAD_1M=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "0.0")
     CORES=$(nproc 2>/dev/null || echo 1)
-    CPU_PERCENT=$(awk "BEGIN { p = ($CPU_LOAD_1M / $CORES) * 100; if (p > 100) p = 100; printf \"%.1f\", p }")
+    read_proc_stat() {
+      awk '/^cpu / { total=$2+$3+$4+$5+$6+$7+$8+$9; idle=$5+$6; print total, idle; exit }' /proc/stat 2>/dev/null
+    }
+    STAT_NOW=$(read_proc_stat)
+    CURR_CPU_TOTAL=$(echo "$STAT_NOW" | awk '{print $1+0}')
+    CURR_CPU_IDLE=$(echo "$STAT_NOW" | awk '{print $2+0}')
+
+    if [ "$LAST_CPU_TOTAL" -eq 0 ] && [ "$CURR_CPU_TOTAL" -gt 0 ]; then
+      # Take one quick 200ms baseline on the first active tick so initial reading is live
+      LAST_CPU_TOTAL=$CURR_CPU_TOTAL
+      LAST_CPU_IDLE=$CURR_CPU_IDLE
+      sleep 0.2
+      STAT_NOW=$(read_proc_stat)
+      CURR_CPU_TOTAL=$(echo "$STAT_NOW" | awk '{print $1+0}')
+      CURR_CPU_IDLE=$(echo "$STAT_NOW" | awk '{print $2+0}')
+    fi
+
+    if [ "$LAST_CPU_TOTAL" -gt 0 ] && [ "$CURR_CPU_TOTAL" -gt "$LAST_CPU_TOTAL" ]; then
+      CPU_PERCENT=$(awk -v ct="$CURR_CPU_TOTAL" -v pt="$LAST_CPU_TOTAL" -v ci="$CURR_CPU_IDLE" -v pi="$LAST_CPU_IDLE" 'BEGIN {
+        dt = ct - pt; di = ci - pi;
+        if (dt <= 0) { printf "0.0"; exit }
+        p = ((dt - di) / dt) * 100;
+        if (p < 0) p = 0; if (p > 100) p = 100;
+        printf "%.1f", p
+      }')
+    else
+      CPU_PERCENT="0.0"
+    fi
+    LAST_CPU_TOTAL=$CURR_CPU_TOTAL
+    LAST_CPU_IDLE=$CURR_CPU_IDLE
 
     DISK_INFO=$(df -B1 / 2>/dev/null | tail -n 1)
     DISK_TOTAL_B=$(echo "$DISK_INFO" | awk '{print $2}')
@@ -647,6 +679,8 @@ while true; do
   "memUsedMB": $MEM_USED_MB,
   "memTotalMB": $MEM_TOTAL_MB,
   "cpuPercent": "$CPU_PERCENT",
+  "loadAvg1m": "$CPU_LOAD_1M",
+  "cpuCores": $CORES,
   "diskTotalGB": "$DISK_TOTAL_GB",
   "diskUsedGB": "$DISK_USED_GB",
   "diskFreeGB": "$DISK_FREE_GB",

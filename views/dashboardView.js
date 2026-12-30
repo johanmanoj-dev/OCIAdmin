@@ -1444,7 +1444,7 @@ function renderDashboardPage(initialNodeId = 'local') {
                         <span class="metric-title">Compute Utilization (CPU)</span>
                         <div class="metric-headline">
                             <span class="metric-big-num" id="cpuVal">--%</span>
-                            <span class="metric-sub-num" id="cpuSub">Load Average</span>
+                            <span class="metric-sub-num" id="cpuSub">Real-time</span>
                         </div>
                     </div>
                     <div>
@@ -2510,6 +2510,13 @@ function renderDashboardPage(initialNodeId = 'local') {
 
                 // 2. CPU Panel
                 document.getElementById('cpuVal').innerText = cpuNum.toFixed(1) + '%';
+                const cpuSubEl = document.getElementById('cpuSub');
+                if (cpuSubEl) {
+                    const subParts = ['Real-time'];
+                    if (stats.loadAvg1m) subParts.push('Load ' + stats.loadAvg1m);
+                    if (stats.cpuCores) subParts.push(stats.cpuCores + (Number(stats.cpuCores) === 1 ? ' core' : ' cores'));
+                    cpuSubEl.innerText = subParts.join(' • ');
+                }
                 document.getElementById('uptimeVal').innerText = stats.uptimeHours || '--';
                 const cpuMax = Math.max(10, Math.ceil(Math.max(...(nodeHistories[activeNodeId].cpu || [5]), 5) / 10) * 10);
                 renderTimeSeries(nodeHistories[activeNodeId].cpu, 'cpuLine', 'cpuArea', 'cpuDot', cpuMax);

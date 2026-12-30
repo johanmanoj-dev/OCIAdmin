@@ -121,17 +121,20 @@ function computeContainerMetrics(rawCounters, sampleKey, sampleMap) {
 
     const prev = sampleMap && sampleKey ? sampleMap.get(sampleKey) : null;
 
+    // Task Manager scale (0-100% of total VM CPU across all cores).
+    // Docker's system_cpu_usage is already aggregated across all online cores.
     let cpuPercent = 0;
     if (prev && sysCpu > prev.sysCpu && cpuTotal >= prev.cpuTotal) {
         const cpuDelta = cpuTotal - prev.cpuTotal;
         const sysDelta = sysCpu - prev.sysCpu;
-        cpuPercent = sysDelta > 0 ? (cpuDelta / sysDelta) * onlineCpus * 100 : 0;
+        cpuPercent = sysDelta > 0 ? (cpuDelta / sysDelta) * 100 : 0;
     } else if (preSysCpu > 0 && sysCpu > preSysCpu && cpuTotal >= preCpuTotal) {
         const cpuDelta = cpuTotal - preCpuTotal;
         const sysDelta = sysCpu - preSysCpu;
-        cpuPercent = sysDelta > 0 ? (cpuDelta / sysDelta) * onlineCpus * 100 : 0;
+        cpuPercent = sysDelta > 0 ? (cpuDelta / sysDelta) * 100 : 0;
     }
     if (!Number.isFinite(cpuPercent) || cpuPercent < 0) cpuPercent = 0;
+    if (cpuPercent > 100) cpuPercent = 100;
 
     let netRxSec = 0;
     let netTxSec = 0;

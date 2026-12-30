@@ -211,6 +211,8 @@ function recordRemoteTelemetry(payload, clientIp = '') {
             memUsedMB: parseInt(memUsedMB, 10) || 0,
             memTotalMB: parseInt(memTotalMB, 10) || 0,
             cpuPercent: cpuNum.toFixed(1),
+            loadAvg1m: payload.loadAvg1m != null ? String(payload.loadAvg1m) : '',
+            cpuCores: parseInt(payload.cpuCores, 10) || 0,
             diskTotalGB: String(diskTotalGB),
             diskUsedGB: String(diskUsedGB),
             diskFreeGB: String(diskFreeGB),
