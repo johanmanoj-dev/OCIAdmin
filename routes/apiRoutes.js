@@ -3,6 +3,7 @@ const { requireAuth } = require('../middleware/auth');
 const { getSystemStats } = require('../services/telemetryService');
 const nodeManager = require('../services/nodeManager');
 const alertService = require('../services/alertService');
+const recipientStore = require('../services/recipientStore');
 const config = require('../config');
 
 const router = express.Router();
@@ -115,9 +116,78 @@ router.delete('/nodes/:nodeId', requireAuth, (req, res) => {
     return res.json({ success: removed });
 });
 
-// 5. Send test alert email (Protected)
+// 5. Alert Recipient Routing CRUD (Protected, used by /alpha)
+function getAvailableVmsForAlerts() {
+    const local = {
+        id: 'local',
+        name: LOCAL_NODE_NAME,
+        slug: LOCAL_NODE_SLUG,
+        isLocal: true,
+        isOnline: true
+    };
+    const remote = nodeManager.getRemoteNodesList().map(n => ({
+        id: n.id,
+        name: n.name,
+        slug: n.slug,
+        ip: n.ip,
+        isLocal: false,
+        isOnline: n.isOnline
+    }));
+    return [local, ...remote];
+}
+
+router.get('/alerts/recipients', requireAuth, (req, res) => {
+    return res.json({
+        locked: recipientStore.getLockedRecipients(),
+        custom: recipientStore.getCustomRecipients(),
+        availableVms: getAvailableVmsForAlerts(),
+        alertsEnabled: alertService.isEnabled(),
+        maxEmailsPerHour: config.alerts.maxEmailsPerHour,
+        maxCustomRecipients: recipientStore.MAX_CUSTOM_RECIPIENTS
+    });
+});
+
+router.post('/alerts/recipients', requireAuth, (req, res) => {
+    try {
+        const created = recipientStore.addRecipient(req.body || {});
+        return res.status(201).json({ success: true, recipient: created });
+    } catch (e) {
+        return res.status(e.statusCode || 400).json({ error: e.message });
+    }
+});
+
+router.put('/alerts/recipients/:id', requireAuth, (req, res) => {
+    try {
+        const updated = recipientStore.updateRecipient(req.params.id, req.body || {});
+        return res.json({ success: true, recipient: updated });
+    } catch (e) {
+        return res.status(e.statusCode || 400).json({ error: e.message });
+    }
+});
+
+router.delete('/alerts/recipients/:id', requireAuth, (req, res) => {
+    try {
+        recipientStore.deleteRecipient(req.params.id);
+        return res.json({ success: true });
+    } catch (e) {
+        return res.status(e.statusCode || 400).json({ error: e.message });
+    }
+});
+
+// 6. Send test alert email (Protected, restricted to locked owner or saved recipients)
 router.post('/alerts/test', requireAuth, async (req, res) => {
-    const result = await alertService.sendTestAlert();
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    let targetEmail = '';
+    if (body.recipientId) {
+        const found = recipientStore.findRecipientById(body.recipientId);
+        if (!found) {
+            return res.status(404).json({ sent: false, reason: 'Recipient not found.' });
+        }
+        targetEmail = found.email;
+    } else if (body.email) {
+        targetEmail = String(body.email).trim().toLowerCase();
+    }
+    const result = await alertService.sendTestAlert(targetEmail);
     return res.status(result.sent ? 200 : 400).json(result);
 });
 

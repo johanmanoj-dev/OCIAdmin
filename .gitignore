@@ -23,6 +23,7 @@ id_rsa*
 oci_api_key*.pem
 
 # Runtime data
+data/
 pids/
 *.pid
 *.seed

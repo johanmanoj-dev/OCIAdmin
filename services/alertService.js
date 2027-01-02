@@ -1,5 +1,6 @@
 const nodemailer = require('nodemailer');
 const config = require('../config');
+const defaultRecipientStore = require('./recipientStore');
 
 function escapeHtml(val) {
     return String(val == null ? '' : val)
@@ -145,10 +146,11 @@ function createAlertEngine(options = {}) {
     const nowFn = options.nowFn || (() => Date.now());
     const sendMailFn = options.sendMailFn || null;
     const logger = options.logger || console;
+    const store = options.recipientStore || defaultRecipientStore;
 
     const startedAt = nowFn();
     const nodeStates = new Map();
-    const sentTimestamps = []; // Global hourly rate-limit tracker
+    const sentByRecipient = new Map(); // Per-recipient rolling 1-hour rate-limit tracker
 
     let transporter = null;
     let initLogged = false;
@@ -185,12 +187,42 @@ function createAlertEngine(options = {}) {
         }
     }
 
-    function canSendGlobal(now) {
+    function canSendToRecipient(email, now) {
+        const key = String(email || '').toLowerCase();
         const oneHourAgo = now - 60 * 60 * 1000;
-        while (sentTimestamps.length > 0 && sentTimestamps[0] < oneHourAgo) {
-            sentTimestamps.shift();
+        let list = sentByRecipient.get(key);
+        if (!list) {
+            list = [];
+            sentByRecipient.set(key, list);
         }
-        return sentTimestamps.length < settings.maxEmailsPerHour;
+        while (list.length > 0 && list[0] < oneHourAgo) {
+            list.shift();
+        }
+        return list.length < settings.maxEmailsPerHour;
+    }
+
+    function recordSendForRecipient(email, now) {
+        const key = String(email || '').toLowerCase();
+        let list = sentByRecipient.get(key);
+        if (!list) {
+            list = [];
+            sentByRecipient.set(key, list);
+        }
+        list.push(now);
+    }
+
+    function resolveRecipients(payload) {
+        if (payload.explicitTo) {
+            return Array.isArray(payload.explicitTo) ? payload.explicitTo : [payload.explicitTo];
+        }
+        if (options.recipientStore || !sendMailFn) {
+            return store.getRecipientsForNode({
+                nodeId: payload.nodeId,
+                nodeSlug: payload.nodeSlug,
+                nodeName: payload.nodeName
+            });
+        }
+        return Array.isArray(settings.to) ? settings.to : [];
     }
 
     async function dispatchEmail(payload) {
@@ -198,26 +230,58 @@ function createAlertEngine(options = {}) {
         if (!transport) return { sent: false, reason: 'disabled' };
 
         const now = payload.now || nowFn();
-        if (!payload.bypassRateLimit && !canSendGlobal(now)) {
-            logger.warn(`[Alerts] Global rate limit reached (${settings.maxEmailsPerHour}/hr); skipping: ${payload.title}`);
-            return { sent: false, reason: 'rate_limited' };
+        const recipients = resolveRecipients(payload);
+        if (!recipients || recipients.length === 0) {
+            return { sent: false, reason: 'no_recipients' };
         }
 
         const mail = buildEmailContent({ ...payload, hubPublicUrl, now });
-        try {
-            await transport.sendMail({
-                from: settings.from,
-                to: settings.to.join(', '),
-                subject: mail.subject,
-                text: mail.text,
-                html: mail.html
-            });
-            if (!payload.bypassRateLimit) sentTimestamps.push(now);
-            return { sent: true, subject: mail.subject };
-        } catch (err) {
-            logger.error(`[Alerts] Failed to send email "${mail.subject}": ${err?.message || err}`);
-            return { sent: false, reason: 'smtp_error', error: String(err?.message || err) };
+        const sentTo = [];
+        const skippedRateLimit = [];
+        const errors = [];
+
+        // Send one separate email per recipient so addresses stay private
+        for (const recipient of recipients) {
+            if (!payload.bypassRateLimit && !canSendToRecipient(recipient, now)) {
+                logger.warn(`[Alerts] Per-recipient rate limit reached (${settings.maxEmailsPerHour}/hr) for ${recipient}; skipping: ${payload.title}`);
+                skippedRateLimit.push(recipient);
+                continue;
+            }
+            try {
+                await transport.sendMail({
+                    from: settings.from,
+                    to: recipient,
+                    subject: mail.subject,
+                    text: mail.text,
+                    html: mail.html
+                });
+                if (!payload.bypassRateLimit) recordSendForRecipient(recipient, now);
+                sentTo.push(recipient);
+            } catch (err) {
+                const msg = String(err?.message || err);
+                logger.error(`[Alerts] Failed to send email "${mail.subject}" to ${recipient}: ${msg}`);
+                errors.push({ recipient, error: msg });
+            }
         }
+
+        if (sentTo.length > 0) {
+            return {
+                sent: true,
+                subject: mail.subject,
+                sentTo,
+                skippedRateLimit,
+                errors
+            };
+        }
+        if (skippedRateLimit.length > 0 && errors.length === 0) {
+            return { sent: false, reason: 'rate_limited', skippedRateLimit };
+        }
+        return {
+            sent: false,
+            reason: 'smtp_error',
+            error: errors[0]?.error || 'Failed to send email',
+            errors
+        };
     }
 
     function getOrCreateNodeState(nodeId, nodeName, nodeSlug) {
@@ -254,6 +318,7 @@ function createAlertEngine(options = {}) {
         });
         void dispatchEmail({
             kind: 'alert',
+            nodeId: state.id,
             nodeName: state.name,
             nodeSlug: state.slug,
             ...payload,
@@ -269,6 +334,7 @@ function createAlertEngine(options = {}) {
         if (silent) return true;
         void dispatchEmail({
             kind: 'recovery',
+            nodeId: state.id,
             nodeName: state.name,
             nodeSlug: state.slug,
             ...payload,
@@ -718,7 +784,7 @@ function createAlertEngine(options = {}) {
         nodeStates.delete(nodeId);
     }
 
-    async function sendTestAlert() {
+    async function sendTestAlert(targetEmail = '') {
         logStartupStatus();
         if (!settings.enabled && !sendMailFn) {
             return {
@@ -728,6 +794,21 @@ function createAlertEngine(options = {}) {
                     : 'Alerts are disabled. Set ALERTS_ENABLED=true and SMTP vars in .env.'
             };
         }
+
+        const requested = String(targetEmail || '').trim().toLowerCase();
+        let explicitTo = null;
+        if (requested) {
+            if (!store.isKnownRecipientEmail(requested)) {
+                return {
+                    sent: false,
+                    reason: 'Test email target must be a configured recipient or locked owner email.'
+                };
+            }
+            explicitTo = [requested];
+        } else if (Array.isArray(settings.to) && settings.to.length > 0) {
+            explicitTo = settings.to;
+        }
+
         return dispatchEmail({
             kind: 'test',
             nodeName: 'OCI Telemetry Hub',
@@ -738,8 +819,10 @@ function createAlertEngine(options = {}) {
                 { label: 'SMTP Host', value: `${settings.smtp.host}:${settings.smtp.port}` },
                 { label: 'From', value: settings.from },
                 { label: 'Cooldown', value: formatDuration(settings.cooldownMs) },
+                { label: 'Rate Limit', value: `${settings.maxEmailsPerHour} emails/hr per recipient` },
                 { label: 'CPU Alert', value: `>= ${settings.cpuThreshold}% for ${formatDuration(settings.cpuSustainedMs)}` }
             ],
+            explicitTo,
             bypassRateLimit: true,
             now: nowFn()
         });
